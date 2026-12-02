@@ -6,16 +6,11 @@ relevant tool schemas are sent to the LLM on each request.
 from __future__ import annotations
 
 import argparse
-import json
 import random
-import sys
-from pathlib import Path
 from typing import Any, Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from utils.llm_client import MODEL_NAMES, get_client, get_model_config
-from utils.tool_loop import function_tool, run_tool_loop
+from llm_client import LLMClient, MODELS_DICT
+from tool_loop import function_tool, run_tool_loop
 
 
 def check_network_connectivity(target: str = "8.8.8.8") -> dict:
@@ -228,7 +223,7 @@ def select_tool_keys(scores: dict[str, float], k: int,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="09 - Embedding tool router")
-    parser.add_argument("--model", choices=MODEL_NAMES, default=None)
+    parser.add_argument("--model", choices=MODELS_DICT, default="DeepSeekV4.1-Flash")
     parser.add_argument("--embedding-model", default="sentence-transformers/all-MiniLM-L6-v2",
                         help="Local or cached sentence-transformers model")
     parser.add_argument("--prompt", help="One request; otherwise run six demo cases")
@@ -245,10 +240,10 @@ def main() -> None:
     embedder = SentenceTransformer(args.embedding_model)
     texts = [example for examples in EXEMPLARS.values() for example in examples]
     exemplar_embeddings = embedder.encode(texts, normalize_embeddings=True)
-    config = get_model_config(args.model)
     cases = [("Custom request", args.prompt, args.k, args.always_include)] if args.prompt else DEMO_CASES
 
-    with get_client(config.name) as client:
+    client = LLMClient(args.model)
+    try:
         for label, prompt, k, pinned in cases:
             query_embedding = embedder.encode(prompt, normalize_embeddings=True)
             scores = score_tools(query_embedding, exemplar_embeddings)
@@ -272,16 +267,15 @@ def main() -> None:
             tools = [ALL_TOOLS[name] for name in selected]
             handlers = {name: ALL_HANDLERS[name] for name in selected}
 
-            def log_tool(name: str, args: dict, result: str) -> None:
-                print(f"[tool] {name}({json.dumps(args, ensure_ascii=False)}) -> {result}")
-
             answer = run_tool_loop(
-                client, config, messages, tools, handlers,
+                client, messages, tools, handlers,
                 enable_thinking=args.enable_thinking,
-                max_steps=args.max_steps,
-                on_tool=log_tool,
+                max_steps=args.max_steps, max_tokens=None,
+                propagate_tool_errors=False,
             )
             print("AI:", answer)
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

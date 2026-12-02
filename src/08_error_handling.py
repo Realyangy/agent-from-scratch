@@ -1,25 +1,17 @@
-"""08: Fail-safe agent demo (validation, retries, fallbacks and correlation IDs).
 
-All profile services below are deterministic *simulations*, not real accounts.
-Use --all-demos to exercise success, not-found, policy and degraded failures.
-"""
 from __future__ import annotations
 
 import argparse
 import json
 import random
 import re
-import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from utils.llm_client import MODEL_NAMES, get_client, get_model_config
-from utils.tool_loop import function_tool, run_tool_loop
+from llm_client import LLMClient, MODELS_DICT
+from tool_loop import function_tool, run_tool_loop
 
 
 class AppError(Exception):
@@ -169,7 +161,7 @@ def resolve_without_llm(user_input: str) -> str:
 
 
 def run_agent(
-    prompt: str, client: Any | None, config: Any | None,
+    prompt: str, client: Any | None,
     *, enable_thinking: bool = False,
 ) -> dict[str, Any]:
     correlation_id = str(uuid.uuid4())
@@ -183,7 +175,7 @@ def run_agent(
         try:
             if forced_degraded:
                 raise LLMCallError("LLM deliberately skipped for reproducible test", retryable=False)
-            if client is None or config is None:
+            if client is None:
                 raise LLMCallError("Client not provided", retryable=False)
 
             def ask_model() -> str:
@@ -193,8 +185,9 @@ def run_agent(
                 ]
                 try:
                     return run_tool_loop(
-                        client, config, messages, TOOLS, HANDLERS,
-                        enable_thinking=enable_thinking, max_steps=6, timeout=15.0,
+                        client, messages, TOOLS, HANDLERS,
+                        enable_thinking=enable_thinking, max_steps=6, max_tokens=None,
+                        propagate_tool_errors=False, timeout=15.0,
                     )
                 except Exception as exc:
                     raise LLMCallError(f"LLM or tool loop failed: {exc}") from exc
@@ -225,7 +218,7 @@ DEMO_REQUESTS = [
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="08 - Agent error handling and fallback")
-    parser.add_argument("--model", choices=MODEL_NAMES, default=None)
+    parser.add_argument("--model", choices=MODELS_DICT, default="DeepSeekV4.1-Flash")
     parser.add_argument("--prompt", default=DEMO_REQUESTS[0])
     parser.add_argument("--all-demos", action="store_true")
     parser.add_argument("--enable-thinking", action="store_true")
@@ -238,14 +231,16 @@ def main() -> None:
         for p in prompts
     )
     if needs_model:
-        config = get_model_config(args.model)
-        with get_client(config.name) as client:
+        client = LLMClient(args.model)
+        try:
             for prompt in prompts:
-                result = run_agent(prompt, client, config, enable_thinking=args.enable_thinking)
+                result = run_agent(prompt, client, enable_thinking=args.enable_thinking)
                 print(f"User: {prompt!r}\nResult: {json.dumps(result, ensure_ascii=False, indent=2)}\n")
+        finally:
+            client.close()
     else:
         for prompt in prompts:
-            result = run_agent(prompt, None, None, enable_thinking=args.enable_thinking)
+            result = run_agent(prompt, None, enable_thinking=args.enable_thinking)
             print(f"User: {prompt!r}\nResult: {json.dumps(result, ensure_ascii=False, indent=2)}\n")
 
 
